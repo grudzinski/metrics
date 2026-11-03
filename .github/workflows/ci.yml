@@ -1,0 +1,22 @@
+name: Go gates
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: go
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+      - run: go test ./... -count=1 -timeout 30s
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
