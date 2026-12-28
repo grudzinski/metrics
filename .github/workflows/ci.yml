@@ -1,6 +1,8 @@
 name: Go gates
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -8,15 +10,58 @@ permissions:
   contents: read
 
 jobs:
-  go:
-    name: go
+  build:
+    name: Build and static checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - &checkout
+        uses: actions/checkout@v7
+      - &setup_go
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
+      - run: go build ./...
       - run: go vet ./...
+      - name: Check unreachable code
+        run: |
+          output=$(go run golang.org/x/tools/cmd/deadcode@latest -test ./...)
+          printf '%s\n' "$output"
+          test -z "$output"
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *setup_go
       - run: go test ./... -count=1 -timeout 30s
+
+  vulnerabilities:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *setup_go
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *setup_go
+      - name: Measure time and CPU
+        shell: bash
+        run: |
+          go test -run '^$' -bench '^BenchmarkAdd(Parallel)?$' -benchmem -benchtime=200ms -count=6 -timeout 30s |
+            tee add-benchmarks.txt
+          go test -run '^$' -bench '^BenchmarkCollectAndSendCPU$' -benchtime=50x -count=6 -timeout 30s |
+            tee cpu-benchmarks.txt
+          {
+            printf '### Metric.Add\n\n```text\n'
+            cat add-benchmarks.txt
+            printf '```\n\n### Collection and sending\n\n```text\n'
+            cat cpu-benchmarks.txt
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"

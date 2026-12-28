@@ -72,6 +72,20 @@ func TestAddPanicsOnWrongKeys(t *testing.T) {
 	}
 }
 
+func TestAddAllocationsForExistingSeries(t *testing.T) {
+	client := New(&Conf{})
+	latency := client.Metric("request_ms", Count|Avg, "route")
+	latency.Add(41, "route", "/health")
+	allocations := testing.AllocsPerRun(1, func() {
+		for range 1000 {
+			latency.Add(43, "route", "/health")
+		}
+	})
+	if allocations != 0 {
+		t.Errorf("1000 reports to an existing series used %g allocations, want 0", allocations)
+	}
+}
+
 func BenchmarkAdd(b *testing.B) {
 	m := newTestMetrics()
 	shares := m.Metric("proxy_shares", Count|Sum|Avg|Min|Max|Last, "algorithm", "region")

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"cmp"
 	"compress/gzip"
 	"errors"
 	"io"
@@ -40,9 +41,10 @@ type tRequest struct {
 // tFakeTransport answers the n-th request (from 1) with statusFn(n), or 204 when statusFn is nil,
 // and records every request's time and sorted body lines.
 type tFakeTransport struct {
-	statusFn func(n int) int
-	lock     sync.Mutex
-	requests []tRequest
+	statusFn     func(n int) int
+	responseBody io.ReadCloser
+	lock         sync.Mutex
+	requests     []tRequest
 }
 
 func readLines(req *http.Request) ([]string, error) {
@@ -94,9 +96,10 @@ func (f *tFakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if status == statusTransportError {
 		return nil, errors.New("simulated transport error")
 	}
+	responseBody := cmp.Or[io.ReadCloser](f.responseBody, http.NoBody)
 	res := &http.Response{
 		StatusCode: status,
-		Body:       http.NoBody,
+		Body:       responseBody,
 		Request:    req,
 	}
 	return res, nil
