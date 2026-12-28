@@ -1,10 +1,14 @@
 package metrics
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -153,6 +157,26 @@ func TestFlushRetriesTransientFailuresWithBackoff(t *testing.T) {
 	})
 }
 
+func TestFlushRetriesWithoutBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := tFakeTransport{
+			statusFn: func(n int) int {
+				if n == 1 {
+					return http.StatusServiceUnavailable
+				}
+				return http.StatusNoContent
+			},
+		}
+		m := startMetrics(&transport, Conf{MaxRetries: 1})
+		shares := m.Metric("shares", Count)
+		shares.Add(1)
+		closeMetrics(t, m)
+		line := []string{"shares count=1i " + firstFlush}
+		transport.checkBodies(t, line, line)
+		transport.checkTimes(t, 0, 0)
+	})
+}
+
 func TestFlushGivesUpAfterMaxRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		transport := tFakeTransport{
@@ -291,6 +315,64 @@ func TestCloseReturnsCtxErrorWhenCutShort(t *testing.T) {
 		}
 		if elapsed := time.Since(start); elapsed != 5*time.Second {
 			t.Errorf("Close took %v, want 5s", elapsed)
+		}
+	})
+}
+
+func TestCloseCancelsRetryBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := tFakeTransport{
+			statusFn: func(int) int {
+				return http.StatusServiceUnavailable
+			},
+		}
+		conf := Conf{
+			MaxRetries:   1,
+			RetryBackoff: 10 * time.Second,
+		}
+		m := startMetrics(&transport, conf)
+		shares := m.Metric("shares", Count)
+		shares.Add(1)
+		parent := t.Context()
+		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		err := m.Close(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Close returned %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed := time.Since(start); elapsed != 5*time.Second {
+			t.Errorf("Close took %v, want 5s", elapsed)
+		}
+		transport.checkTimes(t, 0)
+	})
+}
+
+type tFailingCloseBody struct{}
+
+func (*tFailingCloseBody) Read([]byte) (int, error) {
+	return 0, io.EOF
+}
+
+func (*tFailingCloseBody) Close() error {
+	return errors.New("simulated response close failure")
+}
+
+func TestFlushLogsResponseCloseFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		handler := slog.NewTextHandler(&logs, nil)
+		logger := slog.New(handler)
+		transport := tFakeTransport{responseBody: &tFailingCloseBody{}}
+		m := startMetrics(&transport, Conf{Logger: logger})
+		shares := m.Metric("shares", Count)
+		shares.Add(1)
+		closeMetrics(t, m)
+		logged := logs.String()
+		_, warning, _ := strings.Cut(logged, " ")
+		want := "level=WARN msg=\"metrics: close failed\" err=\"simulated response close failure\"\n"
+		if warning != want {
+			t.Errorf("logged %q, want %q after the timestamp", logged, want)
 		}
 	})
 }
